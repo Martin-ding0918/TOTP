@@ -8,6 +8,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // 添加其他按钮事件监听
   document.getElementById('test-secret-btn').addEventListener('click', testSecret);
   document.getElementById('export-btn').addEventListener('click', exportData);
+  document.getElementById('export-encrypted-btn').addEventListener('click', exportEncrypted);
   document.getElementById('import-btn').addEventListener('click', importData);
   document.getElementById('import-qr-btn').addEventListener('click', importQRCodes);
   document.getElementById('import-qr-files').addEventListener('change', handleQRImport);
@@ -39,11 +40,15 @@ async function loadSites() {
   const container = document.getElementById('sites-container');
   
   if (Object.keys(sites).length === 0) {
-    container.innerHTML = '<p style="color: #666; text-align: center; padding: 20px;">暂无站点配置</p>';
+    container.replaceChildren();
+    const empty = document.createElement('p');
+    empty.style.cssText = 'color: #666; text-align: center; padding: 20px;';
+    empty.textContent = '暂无站点配置';
+    container.appendChild(empty);
     return;
   }
-  
-  container.innerHTML = '';
+
+  container.replaceChildren();
   
   Object.entries(sites).forEach(([siteName, siteData], index) => {
     const siteItem = createSiteItem(siteName, siteData, index);
@@ -61,26 +66,69 @@ async function loadSites() {
 function createSiteItem(siteName, siteData, index) {
   const item = document.createElement('div');
   item.className = 'site-item';
-  
+
   const domains = siteData.domains ? siteData.domains.join(', ') : '无';
-  
-  item.innerHTML = `
-    <div style="display: flex; align-items: center; margin-right: 16px;">
-      <span style="margin-right: 8px; color: #666; font-size: 14px;">${index + 1}.</span>
-      <input type="checkbox" class="site-checkbox" data-site="${siteName}" style="margin-right: 8px;">
-    </div>
-    <div class="site-info" style="flex-grow: 1;">
-      <h3>${siteName}</h3>
-      <p>域名: ${domains}</p>
-      <p>密钥: ${siteData.secret.substring(0, 8)}...</p>
-    </div>
-    <div class="site-actions">
-      <button class="btn-secondary edit-btn" data-site="${siteName}">编辑</button>
-      <button class="btn-danger delete-btn" data-site="${siteName}">删除</button>
-    </div>
-  `;
-  
+
+  const left = document.createElement('div');
+  left.style.cssText = 'display: flex; align-items: center; margin-right: 16px;';
+  const idx = document.createElement('span');
+  idx.style.cssText = 'margin-right: 8px; color: #666; font-size: 14px;';
+  idx.textContent = (index + 1) + '.';
+  const cb = document.createElement('input');
+  cb.type = 'checkbox';
+  cb.className = 'site-checkbox';
+  cb.dataset.site = siteName;
+  cb.style.cssText = 'margin-right: 8px;';
+  left.appendChild(idx);
+  left.appendChild(cb);
+
+  const info = document.createElement('div');
+  info.className = 'site-info';
+  info.style.flexGrow = '1';
+  const h3 = document.createElement('h3');
+  h3.textContent = siteName;
+  const pDomains = document.createElement('p');
+  pDomains.textContent = '域名: ' + domains;
+  const pSecret = document.createElement('p');
+  pSecret.textContent = '密钥: ' + String(siteData.secret || '').substring(0, 8) + '...';
+  info.appendChild(h3);
+  info.appendChild(pDomains);
+  info.appendChild(pSecret);
+
+  const actions = document.createElement('div');
+  actions.className = 'site-actions';
+  const editBtn = document.createElement('button');
+  editBtn.className = 'btn-secondary edit-btn';
+  editBtn.dataset.site = siteName;
+  editBtn.textContent = '编辑';
+  const deleteBtn = document.createElement('button');
+  deleteBtn.className = 'btn-danger delete-btn';
+  deleteBtn.dataset.site = siteName;
+  deleteBtn.textContent = '删除';
+  actions.appendChild(editBtn);
+  actions.appendChild(deleteBtn);
+
+  item.appendChild(left);
+  item.appendChild(info);
+  item.appendChild(actions);
   return item;
+}
+
+function makeFormGroup(labelText, inputId, value, placeholder) {
+  const group = document.createElement('div');
+  group.style.cssText = 'margin-bottom: 8px;';
+  const label = document.createElement('label');
+  label.style.cssText = 'display: block; font-size: 12px; color: #555; margin-bottom: 4px; font-weight: bold;';
+  label.textContent = labelText;
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.id = inputId;
+  input.value = value || '';
+  if (placeholder) input.placeholder = placeholder;
+  input.style.cssText = 'width: 100%; padding: 8px 12px; border: 1px solid #ccc; border-radius: 4px; font-size: 14px; box-sizing: border-box;';
+  group.appendChild(label);
+  group.appendChild(input);
+  return group;
 }
 
 async function addSite(event) {
@@ -148,13 +196,13 @@ async function deleteSite(siteName) {
 async function editSite(siteName) {
   const sites = await getSites();
   const siteData = sites[siteName];
-  
+
   if (!siteData) return;
-  
+
   // 找到对应的站点项
   const siteItems = document.querySelectorAll('.site-item');
   let targetItem = null;
-  
+
   for (const item of siteItems) {
     const editBtn = item.querySelector('.edit-btn');
     if (editBtn && editBtn.dataset.site === siteName) {
@@ -162,42 +210,56 @@ async function editSite(siteName) {
       break;
     }
   }
-  
+
   if (!targetItem) return;
-  
-  // 创建编辑表单
+
+  // 创建编辑表单（纯 DOM，不拼 HTML 字符串）
   const editForm = document.createElement('div');
   editForm.className = 'site-item';
   editForm.style.background = '#f0f8ff';
   editForm.style.border = '2px solid #007cba';
-  
+
   const domains = siteData.domains ? siteData.domains.join(', ') : '';
-  
-  editForm.innerHTML = `
-    <div style="display: flex; align-items: center; margin-right: 16px;">
-      <span style="margin-right: 8px; color: #666; font-size: 14px;">${Array.from(document.querySelectorAll('.site-item')).indexOf(targetItem) + 1}.</span>
-      <input type="checkbox" class="site-checkbox" style="margin-right: 8px;" disabled>
-    </div>
-    <div style="flex-grow: 1;">
-      <div style="margin-bottom: 8px;">
-        <label style="display: block; font-size: 12px; color: #555; margin-bottom: 4px; font-weight: bold;">站点名称</label>
-        <input type="text" id="edit-name-${siteName}" value="${siteName}" style="width: 100%; padding: 8px 12px; border: 1px solid #ccc; border-radius: 4px; font-size: 14px; box-sizing: border-box;">
-      </div>
-      <div style="margin-bottom: 8px;">
-        <label style="display: block; font-size: 12px; color: #555; margin-bottom: 4px; font-weight: bold;">TOTP密钥</label>
-        <input type="text" id="edit-secret-${siteName}" value="${siteData.secret}" style="width: 100%; padding: 8px 12px; border: 1px solid #ccc; border-radius: 4px; font-size: 14px; box-sizing: border-box;">
-      </div>
-      <div style="margin-bottom: 8px;">
-        <label style="display: block; font-size: 12px; color: #555; margin-bottom: 4px; font-weight: bold;">匹配域名</label>
-        <input type="text" id="edit-domains-${siteName}" value="${domains}" placeholder="用逗号分隔，例如: github.com, www.github.com" style="width: 100%; padding: 8px 12px; border: 1px solid #ccc; border-radius: 4px; font-size: 14px; box-sizing: border-box;">
-      </div>
-    </div>
-    <div class="site-actions">
-      <button class="btn-primary save-edit-btn" data-original="${siteName}" style="margin-left: 8px;">保存</button>
-      <button class="btn-secondary cancel-edit-btn" data-original="${siteName}" style="margin-left: 8px;">取消</button>
-    </div>
-  `;
-  
+
+  const left = document.createElement('div');
+  left.style.cssText = 'display: flex; align-items: center; margin-right: 16px;';
+  const idx = document.createElement('span');
+  idx.style.cssText = 'margin-right: 8px; color: #666; font-size: 14px;';
+  idx.textContent = (Array.from(document.querySelectorAll('.site-item')).indexOf(targetItem) + 1) + '.';
+  const cb = document.createElement('input');
+  cb.type = 'checkbox';
+  cb.className = 'site-checkbox';
+  cb.style.cssText = 'margin-right: 8px;';
+  cb.disabled = true;
+  left.appendChild(idx);
+  left.appendChild(cb);
+
+  const fields = document.createElement('div');
+  fields.style.flexGrow = '1';
+  fields.appendChild(makeFormGroup('站点名称', `edit-name-${siteName}`, siteName, ''));
+  fields.appendChild(makeFormGroup('TOTP密钥', `edit-secret-${siteName}`, siteData.secret, ''));
+  fields.appendChild(makeFormGroup('匹配域名', `edit-domains-${siteName}`, domains,
+    '用逗号分隔，例如: github.com, www.github.com'));
+
+  const actions = document.createElement('div');
+  actions.className = 'site-actions';
+  const saveBtn = document.createElement('button');
+  saveBtn.className = 'btn-primary save-edit-btn';
+  saveBtn.dataset.original = siteName;
+  saveBtn.textContent = '保存';
+  saveBtn.style.marginLeft = '8px';
+  const cancelBtn = document.createElement('button');
+  cancelBtn.className = 'btn-secondary cancel-edit-btn';
+  cancelBtn.dataset.original = siteName;
+  cancelBtn.textContent = '取消';
+  cancelBtn.style.marginLeft = '8px';
+  actions.appendChild(saveBtn);
+  actions.appendChild(cancelBtn);
+
+  editForm.appendChild(left);
+  editForm.appendChild(fields);
+  editForm.appendChild(actions);
+
   // 替换原站点项
   targetItem.style.display = 'none';
   targetItem.parentNode.insertBefore(editForm, targetItem.nextSibling);
@@ -220,23 +282,43 @@ function testSecret() {
   }
 }
 
+function downloadJson(filename, obj) {
+  const blob = new Blob([JSON.stringify(obj, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 async function exportData() {
+  const ok = confirm('警告：导出文件是明文凭证包，包含全部 TOTP 密钥。\n任何拿到文件的人都可以生成你的验证码。\n\n确定要导出明文吗？');
+  if (!ok) return;
   const sites = await getSites();
   const data = {
     version: '1.0',
     exportTime: new Date().toISOString(),
     sites: sites
   };
-  
-  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `totp-sites-${new Date().toISOString().split('T')[0]}.json`;
-  a.click();
-  
-  URL.revokeObjectURL(url);
+  downloadJson(`totp-sites-${new Date().toISOString().split('T')[0]}.json`, data);
+}
+
+async function exportEncrypted() {
+  const passphrase = prompt('设置用于加密导出文件的口令（至少 8 个字符）：');
+  if (!passphrase) return;
+  if (passphrase.length < 8) {
+    alert('口令至少 8 个字符');
+    return;
+  }
+  const sites = await getSites();
+  try {
+    const payload = await encryptSites(sites, passphrase);
+    downloadJson(`totp-sites-encrypted-${new Date().toISOString().split('T')[0]}.json`, payload);
+    showMessage('已导出加密备份；请牢记口令，口令丢失将无法恢复。');
+  } catch (error) {
+    alert('加密导出失败: ' + error.message);
+  }
 }
 
 function importData() {
@@ -246,41 +328,59 @@ function importData() {
 async function handleImport(event) {
   const file = event.target.files[0];
   if (!file) return;
-  
+
   try {
     const text = await file.text();
     const data = JSON.parse(text);
-    
-    if (!data.sites) {
+
+    let imported = null;
+    if (data && data.format === 'totp-encrypted-v1') {
+      const passphrase = prompt('请输入导入时设置的口令：');
+      if (!passphrase) return;
+      try {
+        imported = await decryptSites(data, passphrase);
+      } catch (e) {
+        alert('解密失败：口令错误或文件损坏');
+        return;
+      }
+    } else if (data && data.sites) {
+      imported = data.sites;
+    } else {
       alert('导入文件格式不正确');
       return;
     }
-    
-    if (confirm('导入将覆盖现有配置，确定继续吗？')) {
-      await saveSites(data.sites);
-      await loadSites();
-      showMessage('配置导入成功！');
+
+    imported = normalizeImportedSites(imported);
+    if (Object.keys(imported).length === 0) {
+      alert('导入文件中没有有效站点');
+      return;
     }
+
+    const current = await getSites();
+    const overwrite = confirm('导入方式：\n点“确定”= 覆盖现有配置（覆盖前自动备份当前配置）\n点“取消”= 合并到现有配置');
+    if (overwrite) {
+      await totpBackupSites(current);
+      await saveSites(imported);
+      showMessage('配置已覆盖导入（原配置已备份到扩展本地存储）');
+    } else {
+      await saveSites(Object.assign({}, current, imported));
+      showMessage('配置已合并导入');
+    }
+    await loadSites();
   } catch (error) {
     alert('导入失败: ' + error.message);
   }
-  
+
   // 清空文件选择
   event.target.value = '';
 }
 
 async function getSites() {
-  return new Promise(resolve => {
-    chrome.storage.sync.get(['totpSites'], result => {
-      resolve(result.totpSites || {});
-    });
-  });
+  return await totpGetSites();
 }
 
 async function saveSites(sites) {
-  return new Promise(resolve => {
-    chrome.storage.sync.set({ totpSites: sites }, resolve);
-  });
+  return await totpSaveSites(sites);
 }
 
 function showMessage(text) {
@@ -565,7 +665,6 @@ function parseAccountEntry(bytes, entryIndex) {
       if (pos + keyLength <= bytes.length) {
         const keyBytes = bytes.slice(pos, pos + keyLength);
         account.secret = toBase32(keyBytes);
-        console.log(`    密钥: ${account.secret}`);
         pos += keyLength;
       }
       
@@ -576,7 +675,6 @@ function parseAccountEntry(bytes, entryIndex) {
       if (pos + nameLength <= bytes.length) {
         const nameBytes = bytes.slice(pos, pos + nameLength);
         account.name = new TextDecoder('utf-8').decode(nameBytes);
-        console.log(`    名称: ${account.name}`);
         pos += nameLength;
       }
       
@@ -630,10 +728,8 @@ function parseAccountEntry(bytes, entryIndex) {
           // 检查是否为有效的文本内容
           if (issuerText && issuerText.trim() && !/^[a-f0-9]+$/.test(issuerText.trim())) {
             account.realIssuer = issuerText.trim();
-            console.log(`    真正发行者(0x1a): ${account.realIssuer}`);
-          } else {
-            console.log(`    0x1a字段内容: ${issuerText}`);
-          }
+              } else {
+            }
         } catch (e) {
           console.log(`    0x1a字段解析失败`);
         }
@@ -653,7 +749,6 @@ function parseAccountEntry(bytes, entryIndex) {
     }
   }
   
-  console.log(`  条目 ${entryIndex} 解析结果:`, account);
   return account;
 }
 
@@ -850,15 +945,12 @@ async function saveEdit(originalName) {
 
 // 取消编辑
 function cancelEdit(siteName) {
-  // 移除编辑表单
-  const editForms = document.querySelectorAll('.site-item');
-  for (const form of editForms) {
-    if (form.innerHTML.includes(`edit-name-${siteName}`)) {
-      form.remove();
-      break;
-    }
+  const nameInput = document.getElementById(`edit-name-${siteName}`);
+  if (nameInput) {
+    const editForm = nameInput.closest('.site-item');
+    if (editForm) editForm.remove();
   }
-  
+
   // 显示原站点项
   const siteItems = document.querySelectorAll('.site-item');
   for (const item of siteItems) {

@@ -1,5 +1,8 @@
 // 内容脚本 - 自动检测和填充验证码
 let totpPanel = null;
+let updateTimer = null;
+// 密钥只保存在闭包/WeakMap，不写入 DOM 属性
+const siteSecretByElement = new WeakMap();
 
 // 检测验证码输入框
 function findTOTPInputs() {
@@ -16,8 +19,12 @@ function findTOTPInputs() {
     'input[placeholder*="認證" i]',
     'input[placeholder*="动态" i]',
     'input[placeholder*="動態" i]',
-    'input[maxlength="6"]',
-    'input[maxlength="8"]'
+    // 收窄：仅带数字/一次性验证码语义的 6/8 位输入框，避免误匹配普通长度限制的文本框
+    'input[autocomplete="one-time-code"]',
+    'input[inputmode="numeric"][maxlength="6"]',
+    'input[inputmode="numeric"][maxlength="8"]',
+    'input[type="tel"][maxlength="6"]',
+    'input[type="tel"][maxlength="8"]'
   ];
   
   for (const selector of selectors) {
@@ -70,7 +77,7 @@ function isAuthPage() {
   
   // 1. 检查是否匹配特定站点的验证码页面路径
   for (const site in authPaths) {
-    if (domain.includes(site)) {
+    if (isSiteAuthHost(domain, site)) {
       if (authPaths[site].some(authPath => path.includes(authPath))) {
         return true;
       }
@@ -125,7 +132,7 @@ function isStandalone2FAPage() {
   const domain = window.location.hostname;
   
   // piggo.me域名特殊处理：只要有输入框就自动填充
-  if (domain.includes('piggo.me')) {
+  if (isSiteAuthHost(domain, 'piggo.me')) {
     return findTOTPInputs().length > 0;
   }
   
@@ -272,18 +279,16 @@ async function createTOTPPanel() {
     cursor: pointer;
     color: #999;
   `;
-  closeBtn.onclick = () => {
-    totpPanel.remove();
-    totpPanel = null;
-  };
+  closeBtn.onclick = closePanel;
   totpPanel.appendChild(closeBtn);
   
   document.body.appendChild(totpPanel);
   console.log('TOTP面板已添加到页面，位置:', totpPanel.style.cssText);
   
-  // 定时更新
-  setInterval(updateCodes, 1000);
-  
+  // 定时更新（同一时间只保留一个定时器）
+  if (updateTimer) clearInterval(updateTimer);
+  updateTimer = setInterval(updateCodes, 1000);
+
   // 初始化后稍微延迟自动填充（仅在独立2FA页面）
   if (isStandalone2FAPage()) {
     setTimeout(autoFillCode, 2000);
@@ -308,7 +313,7 @@ function createSiteCard(siteName, siteData) {
   
   const code = document.createElement('div');
   code.className = 'totp-code';
-  code.dataset.secret = siteData.secret;
+  siteSecretByElement.set(code, siteData.secret);
   code.style.cssText = 'font-family: monospace; font-size: 18px; font-weight: bold; margin-bottom: 8px;';
   
   const progress = document.createElement('div');
@@ -362,7 +367,7 @@ function updateCodes() {
   
   const codeElements = totpPanel.querySelectorAll('.totp-code');
   codeElements.forEach(element => {
-    const secret = element.dataset.secret;
+    const secret = siteSecretByElement.get(element);
     if (secret) {
       const oldCode = element.textContent;
       const code = TOTP.generateTOTP(secret);
@@ -472,17 +477,12 @@ function autoFillCode() {
       inputs[0].value = code;
       inputs[0].dispatchEvent(new Event('input', { bubbles: true }));
       inputs[0].dispatchEvent(new Event('change', { bubbles: true }));
-      console.log('自动填充验证码:', code);
     }
   }
 }
 
 async function getSites() {
-  return new Promise(resolve => {
-    chrome.storage.sync.get(['totpSites'], result => {
-      resolve(result.totpSites || {});
-    });
-  });
+  return await totpGetSites();
 }
 
 // 检查是否是安全设置页面（开启/关闭2FA的页面）
@@ -572,10 +572,7 @@ function findTOTPKeyInPage() {
 
 // 强制创建验证码面板
 function createVerificationPanel(matchedSites) {
-  if (totpPanel) {
-    totpPanel.remove();
-    totpPanel = null;
-  }
+  closePanel();
   
   totpPanel = document.createElement('div');
   totpPanel.style.cssText = `
@@ -619,8 +616,7 @@ function createVerificationPanel(matchedSites) {
     color: #999;
   `;
   closeBtn.onclick = () => {
-    totpPanel.remove();
-    totpPanel = null;
+    closePanel();
     // 关闭后重新检查是否需要显示表单面板
     setTimeout(() => {
       if (isSecuritySettingsPage() && !is2FAEnabled()) {
@@ -638,7 +634,8 @@ function createVerificationPanel(matchedSites) {
   document.body.appendChild(totpPanel);
   
   // 定时更新
-  setInterval(updateCodes, 1000);
+  if (updateTimer) clearInterval(updateTimer);
+  updateTimer = setInterval(updateCodes, 1000);
   updateCodes();
 }
 
@@ -664,110 +661,125 @@ function getElementLevel(element) {
   return level;
 }
 
+// 关闭并清理面板（同时清掉定时器）
+function closePanel() {
+  if (updateTimer) {
+    clearInterval(updateTimer);
+    updateTimer = null;
+  }
+  if (totpPanel) {
+    totpPanel.remove();
+    totpPanel = null;
+  }
+}
+
+// 面板样式（添加/编辑共用）
+function panelStyle() {
+  return `
+    position: fixed;
+    bottom: 20px;
+    right: 20px;
+    background: white;
+    border: 1px solid #ccc;
+    border-radius: 8px;
+    padding: 16px;
+    box-shadow: 0 4px 12px rgba(0,0,0,0.15);
+    z-index: 10000;
+    font-family: Arial, sans-serif;
+    min-width: 280px;
+    cursor: move;
+  `;
+}
+
+// 纯 DOM 构造输入项：值通过 .value 写入，不拼 HTML 字符串
+function createFieldGroup(labelText, inputId, value, placeholder) {
+  const group = document.createElement('div');
+  group.style.cssText = 'margin-bottom: 12px;';
+  const label = document.createElement('label');
+  label.style.cssText = 'display: block; margin-bottom: 4px; font-size: 12px;';
+  label.textContent = labelText;
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.id = inputId;
+  input.value = value || '';
+  if (placeholder) input.placeholder = placeholder;
+  input.style.cssText = 'width: 100%; padding: 6px; border: 1px solid #ccc; border-radius: 4px; box-sizing: border-box;';
+  group.appendChild(label);
+  group.appendChild(input);
+  return group;
+}
+
+function createPanelHeader(titleText) {
+  const header = document.createElement('div');
+  header.style.cssText = 'font-weight: bold; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center;';
+  const title = document.createElement('span');
+  title.textContent = titleText;
+  const closeBtn = document.createElement('button');
+  closeBtn.textContent = '×';
+  closeBtn.style.cssText = 'border: none; background: none; font-size: 18px; color: #999; cursor: pointer;';
+  closeBtn.addEventListener('click', closePanel);
+  header.appendChild(title);
+  header.appendChild(closeBtn);
+  return header;
+}
+
 // 创建添加站点面板
 function createAddSitePanel() {
   // 自动检测页面中的TOTP密钥
   const detectedKey = findTOTPKeyInPage();
   const autoKey = (detectedKey && detectedKey !== 'QR_CODE_FOUND') ? detectedKey : '';
-  
+
   totpPanel = document.createElement('div');
-  totpPanel.style.cssText = `
-    position: fixed;
-    bottom: 20px;
-    right: 20px;
-    background: white;
-    border: 1px solid #ccc;
-    border-radius: 8px;
-    padding: 16px;
-    box-shadow: 0 4px 12px rgba(0,0,0,0.15);
-    z-index: 10000;
-    font-family: Arial, sans-serif;
-    min-width: 280px;
-    cursor: move;
-  `;
-  
-  totpPanel.innerHTML = `
-    <div style="font-weight: bold; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center;">
-      <span>添加站点</span>
-      <button onclick="this.closest('div').parentElement.remove(); totpPanel = null;" style="border: none; background: none; font-size: 18px; color: #999; cursor: pointer;">×</button>
-    </div>
-    <div style="margin-bottom: 12px;">
-      <label style="display: block; margin-bottom: 4px; font-size: 12px;">站点名称</label>
-      <input type="text" id="site-name-input" value="${window.location.hostname}" style="width: 100%; padding: 6px; border: 1px solid #ccc; border-radius: 4px; box-sizing: border-box;">
-    </div>
-    <div style="margin-bottom: 12px;">
-      <label style="display: block; margin-bottom: 4px; font-size: 12px;">TOTP密钥 ${autoKey ? '(已自动检测)' : ''}</label>
-      <input type="text" id="site-secret-input" value="${autoKey}" placeholder="Base32格式密钥" style="width: 100%; padding: 6px; border: 1px solid #ccc; border-radius: 4px; box-sizing: border-box;">
-    </div>
-    <div style="margin-bottom: 12px;">
-      <label style="display: block; margin-bottom: 4px; font-size: 12px;">域名</label>
-      <input type="text" id="site-domain-input" value="${window.location.hostname}" style="width: 100%; padding: 6px; border: 1px solid #ccc; border-radius: 4px; box-sizing: border-box;">
-    </div>
-    <button id="save-site-btn" style="width: 100%; padding: 8px; background: #007cba; color: white; border: none; border-radius: 4px; cursor: pointer;">保存</button>
-  `;
-  
+  totpPanel.style.cssText = panelStyle();
+
+  totpPanel.appendChild(createPanelHeader('添加站点'));
+  totpPanel.appendChild(createFieldGroup('站点名称', 'site-name-input', window.location.hostname, ''));
+  totpPanel.appendChild(createFieldGroup(
+    'TOTP密钥' + (autoKey ? '（已自动检测）' : ''), 'site-secret-input', autoKey, 'Base32格式密钥'));
+  totpPanel.appendChild(createFieldGroup('域名', 'site-domain-input', window.location.hostname, ''));
+
+  const saveBtn = document.createElement('button');
+  saveBtn.id = 'save-site-btn';
+  saveBtn.textContent = '保存';
+  saveBtn.style.cssText = 'width: 100%; padding: 8px; background: #007cba; color: white; border: none; border-radius: 4px; cursor: pointer;';
+  totpPanel.appendChild(saveBtn);
+
   document.body.appendChild(totpPanel);
-  
-  // 添加拖拽功能
   makeDraggable(totpPanel);
-  
-  // 添加保存事件
-  document.getElementById('save-site-btn').addEventListener('click', saveSiteFromPanel);
+  saveBtn.addEventListener('click', saveSiteFromPanel);
 }
 
 // 创建编辑站点面板
 function createEditSitePanel(siteEntry) {
   const [siteName, siteData] = siteEntry;
-  
-  totpPanel = document.createElement('div');
-  totpPanel.style.cssText = `
-    position: fixed;
-    bottom: 20px;
-    right: 20px;
-    background: white;
-    border: 1px solid #ccc;
-    border-radius: 8px;
-    padding: 16px;
-    box-shadow: 0 4px 12px rgba(0,0,0,0.15);
-    z-index: 10000;
-    font-family: Arial, sans-serif;
-    min-width: 280px;
-    cursor: move;
-  `;
-  
   const domains = siteData.domains ? siteData.domains.join(', ') : '';
-  
-  totpPanel.innerHTML = `
-    <div style="font-weight: bold; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center;">
-      <span>编辑站点</span>
-      <button onclick="this.closest('div').parentElement.remove(); totpPanel = null;" style="border: none; background: none; font-size: 18px; color: #999; cursor: pointer;">×</button>
-    </div>
-    <div style="margin-bottom: 12px;">
-      <label style="display: block; margin-bottom: 4px; font-size: 12px;">站点名称</label>
-      <input type="text" id="site-name-input" value="${siteName}" style="width: 100%; padding: 6px; border: 1px solid #ccc; border-radius: 4px; box-sizing: border-box;">
-    </div>
-    <div style="margin-bottom: 12px;">
-      <label style="display: block; margin-bottom: 4px; font-size: 12px;">TOTP密钥</label>
-      <input type="text" id="site-secret-input" value="${siteData.secret}" style="width: 100%; padding: 6px; border: 1px solid #ccc; border-radius: 4px; box-sizing: border-box;">
-    </div>
-    <div style="margin-bottom: 12px;">
-      <label style="display: block; margin-bottom: 4px; font-size: 12px;">域名</label>
-      <input type="text" id="site-domain-input" value="${domains}" style="width: 100%; padding: 6px; border: 1px solid #ccc; border-radius: 4px; box-sizing: border-box;">
-    </div>
-    <div style="display: flex; gap: 8px;">
-      <button id="save-site-btn" style="flex: 1; padding: 8px; background: #007cba; color: white; border: none; border-radius: 4px; cursor: pointer;">保存</button>
-      <button id="delete-site-btn" style="flex: 1; padding: 8px; background: #dc3545; color: white; border: none; border-radius: 4px; cursor: pointer;">删除</button>
-    </div>
-  `;
-  
+
+  totpPanel = document.createElement('div');
+  totpPanel.style.cssText = panelStyle();
+
+  totpPanel.appendChild(createPanelHeader('编辑站点'));
+  totpPanel.appendChild(createFieldGroup('站点名称', 'site-name-input', siteName, ''));
+  totpPanel.appendChild(createFieldGroup('TOTP密钥', 'site-secret-input', siteData.secret, ''));
+  totpPanel.appendChild(createFieldGroup('域名', 'site-domain-input', domains, ''));
+
+  const row = document.createElement('div');
+  row.style.cssText = 'display: flex; gap: 8px;';
+  const saveBtn = document.createElement('button');
+  saveBtn.id = 'save-site-btn';
+  saveBtn.textContent = '保存';
+  saveBtn.style.cssText = 'flex: 1; padding: 8px; background: #007cba; color: white; border: none; border-radius: 4px; cursor: pointer;';
+  const deleteBtn = document.createElement('button');
+  deleteBtn.id = 'delete-site-btn';
+  deleteBtn.textContent = '删除';
+  deleteBtn.style.cssText = 'flex: 1; padding: 8px; background: #dc3545; color: white; border: none; border-radius: 4px; cursor: pointer;';
+  row.appendChild(saveBtn);
+  row.appendChild(deleteBtn);
+  totpPanel.appendChild(row);
+
   document.body.appendChild(totpPanel);
-  
-  // 添加拖拽功能
   makeDraggable(totpPanel);
-  
-  // 添加事件监听
-  document.getElementById('save-site-btn').addEventListener('click', () => saveSiteFromPanel(siteName));
-  document.getElementById('delete-site-btn').addEventListener('click', () => deleteSiteFromPanel(siteName));
+  saveBtn.addEventListener('click', () => saveSiteFromPanel(siteName));
+  deleteBtn.addEventListener('click', () => deleteSiteFromPanel(siteName));
 }
 
 // 从面板保存站点
@@ -801,13 +813,10 @@ async function saveSiteFromPanel(originalName = null) {
     createdAt: new Date().toISOString()
   };
   
-  await new Promise(resolve => {
-    chrome.storage.sync.set({ totpSites: sites }, resolve);
-  });
+  await totpSaveSites(sites);
   
   // 关闭面板
-  totpPanel.remove();
-  totpPanel = null;
+  closePanel();
   
   console.log('站点保存成功');
   
@@ -837,13 +846,10 @@ async function deleteSiteFromPanel(siteName) {
   const sites = await getSites();
   delete sites[siteName];
   
-  await new Promise(resolve => {
-    chrome.storage.sync.set({ totpSites: sites }, resolve);
-  });
+  await totpSaveSites(sites);
   
   // 关闭面板
-  totpPanel.remove();
-  totpPanel = null;
+  closePanel();
   
   console.log('站点删除成功');
 }
@@ -897,22 +903,6 @@ function clearTOTPInputs() {
   inputs.forEach(input => {
     input.value = '';
   });
-}
-
-// 通配符域名匹配函数
-function matchDomain(currentDomain, pattern) {
-  // 如果没有通配符，使用原有的包含匹配
-  if (!pattern.includes('*')) {
-    return currentDomain.includes(pattern);
-  }
-  
-  // 将通配符转换为正则表达式
-  const regexPattern = pattern
-    .replace(/\./g, '\\.')  // 转义点号
-    .replace(/\*/g, '.*');   // 通配符转换为正则
-  
-  const regex = new RegExp(`^${regexPattern}$`, 'i');
-  return regex.test(currentDomain);
 }
 
 // 初始化 - 更宽松的检测条件

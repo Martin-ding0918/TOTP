@@ -1,5 +1,7 @@
 // 弹窗脚本
 let updateInterval;
+// 密钥只放 WeakMap，不进 DOM 属性
+const popupSecrets = new WeakMap();
 
 document.addEventListener('DOMContentLoaded', async () => {
   console.log('Popup 已加载');
@@ -51,10 +53,13 @@ async function loadSites() {
   const sites = await getSites();
   const container = document.getElementById('codes-container');
   
-  container.innerHTML = '';
-  
+  container.replaceChildren();
+
   if (Object.keys(sites).length === 0) {
-    container.innerHTML = '<div style="color: #999; text-align: center; padding: 20px;">暂无站点配置</div>';
+    const empty = document.createElement('div');
+    empty.style.cssText = 'color: #999; text-align: center; padding: 20px;';
+    empty.textContent = '暂无站点配置';
+    container.appendChild(empty);
     return;
   }
   
@@ -67,7 +72,7 @@ async function loadSites() {
 function createSiteCard(siteName, siteData) {
   const card = document.createElement('div');
   card.className = 'code-card';
-  
+
   // 立即生成验证码
   let code = '------';
   let remaining = 30;
@@ -78,20 +83,47 @@ function createSiteCard(siteName, siteData) {
     console.error('生成TOTP失败:', error);
     code = '错误';
   }
-  
+
+  const nameDiv = document.createElement('div');
+  nameDiv.className = 'site-name';
+  nameDiv.style.cssText = 'font-weight: bold; margin-bottom: 5px; color: #333;';
+  nameDiv.textContent = siteName;
+
+  const codeDiv = document.createElement('div');
+  codeDiv.className = 'code';
+  codeDiv.style.cssText = 'font-size: 20px; font-family: monospace; letter-spacing: 2px; margin: 5px 0; color: #1976d2;';
+  codeDiv.textContent = code;
+  popupSecrets.set(codeDiv, siteData.secret);
+
+  const progressContainer = document.createElement('div');
+  progressContainer.className = 'progress-container';
+  progressContainer.style.cssText = 'position: relative; height: 20px; margin-top: 5px;';
+
+  const progressBar = document.createElement('div');
+  progressBar.className = 'progress-bar';
+  progressBar.style.cssText = 'height: 4px; position: absolute; bottom: 0; border-radius: 2px;';
   const percent = (remaining / 30) * 100;
-  const progressColor = remaining <= 5 ? '#f44336' : '#4caf50';
-  
-  card.innerHTML = `
-    <div class="site-name" style="font-weight: bold; margin-bottom: 5px; color: #333;">${siteName}</div>
-    <div class="code" style="font-size: 20px; font-family: monospace; letter-spacing: 2px; margin: 5px 0; color: #1976d2;" data-secret="${siteData.secret}">${code}</div>
-    <div class="progress-container" style="position: relative; height: 20px; margin-top: 5px;">
-      <div class="progress-bar" style="height: 4px; background-color: ${progressColor}; width: ${percent}%; position: absolute; bottom: 0; border-radius: 2px;"></div>
-      <div class="time-text" style="position: absolute; right: 0; font-size: 12px; color: #666;">${remaining}秒</div>
-    </div>
-    <button class="copy-button" data-site="${siteName}" style="background-color: #e0e0e0; border: none; padding: 5px 10px; border-radius: 4px; margin-top: 5px; cursor: pointer; font-size: 12px; width: 100%;">复制</button>
-  `;
-  
+  progressBar.style.width = percent + '%';
+  progressBar.style.backgroundColor = remaining <= 5 ? '#f44336' : '#4caf50';
+
+  const timeText = document.createElement('div');
+  timeText.className = 'time-text';
+  timeText.style.cssText = 'position: absolute; right: 0; font-size: 12px; color: #666;';
+  timeText.textContent = remaining + '秒';
+
+  progressContainer.appendChild(progressBar);
+  progressContainer.appendChild(timeText);
+
+  const copyBtn = document.createElement('button');
+  copyBtn.className = 'copy-button';
+  copyBtn.dataset.site = siteName;
+  copyBtn.textContent = '复制';
+  copyBtn.style.cssText = 'background-color: #e0e0e0; border: none; padding: 5px 10px; border-radius: 4px; margin-top: 5px; cursor: pointer; font-size: 12px; width: 100%;';
+
+  card.appendChild(nameDiv);
+  card.appendChild(codeDiv);
+  card.appendChild(progressContainer);
+  card.appendChild(copyBtn);
   return card;
 }
 
@@ -99,7 +131,7 @@ function updateAllCodes() {
   const codeElements = document.querySelectorAll('.code');
   
   codeElements.forEach(element => {
-    const secret = element.dataset.secret;
+    const secret = popupSecrets.get(element);
     if (secret) {
       try {
         const code = TOTP.generateTOTP(secret);
@@ -164,8 +196,6 @@ async function copyCode(siteName, buttonElement) {
         }, 1000);
       }
       
-      console.log('验证码已复制到剪贴板: ' + code);
-      
     } catch (error) {
       console.error('复制失败:', error);
       if (buttonElement) {
@@ -185,11 +215,7 @@ async function copyCode(siteName, buttonElement) {
 }
 
 async function getSites() {
-  return new Promise(resolve => {
-    chrome.storage.sync.get(['totpSites'], result => {
-      resolve(result.totpSites || {});
-    });
-  });
+  return await totpGetSites();
 }
 
 function openOptions() {
@@ -240,9 +266,7 @@ async function quickAdd() {
     createdAt: new Date().toISOString()
   };
   
-  await new Promise(resolve => {
-    chrome.storage.sync.set({ totpSites: sites }, resolve);
-  });
+  await totpSaveSites(sites);
   
   hideAddForm();
   await loadSites();

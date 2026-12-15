@@ -124,3 +124,7 @@ class TOTP {
     return bytes;
   }
 }
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = TOTP;
+}
