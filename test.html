@@ -15,9 +15,9 @@
     function testTOTP() {
       try {
         const code = TOTP.generateTOTP('JBSWY3DPEHPK3PXP');
-        document.getElementById('result').innerHTML = '测试验证码: ' + code;
+        document.getElementById('result').textContent = '测试验证码: ' + code;
       } catch (error) {
-        document.getElementById('result').innerHTML = '错误: ' + error.message;
+        document.getElementById('result').textContent = '错误: ' + error.message;
       }
     }
   </script>

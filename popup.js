@@ -254,19 +254,23 @@ async function quickAdd() {
     return;
   }
   
-  if (!/^[A-Z2-7]+$/.test(secret)) {
+  if (!isValidBase32Secret(secret)) {
     alert('密钥格式不正确');
     return;
   }
   
-  const sites = await getSites();
-  sites[name] = {
-    secret: secret,
-    domains: [], // 快速添加不设置域名，可在设置页面修改
-    createdAt: new Date().toISOString()
-  };
-  
-  await totpSaveSites(sites);
+  try {
+    const sites = await getSites();
+    sites[name] = {
+      secret: secret,
+      domains: [], // 快速添加不设置域名，可在设置页面修改
+      createdAt: new Date().toISOString()
+    };
+    await totpSaveSites(sites);
+  } catch (e) {
+    alert('保存失败：无法安全读写本地存储，请稍后重试');
+    return;
+  }
   
   hideAddForm();
   await loadSites();

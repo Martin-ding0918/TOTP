@@ -1,6 +1,7 @@
 // 选项页面脚本
 document.addEventListener('DOMContentLoaded', () => {
   loadSites();
+  refreshStorageStatus();
   
   document.getElementById('site-form').addEventListener('submit', addSite);
   document.getElementById('import-file').addEventListener('change', handleImport);
@@ -16,6 +17,8 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('import-google-qr').addEventListener('change', handleGoogleQRImport);
   document.getElementById('select-all').addEventListener('change', toggleSelectAll);
   document.getElementById('delete-selected-btn').addEventListener('click', deleteSelected);
+  document.getElementById('restore-backup-btn').addEventListener('click', restoreBackup);
+  document.getElementById('clear-sync-btn').addEventListener('click', clearSyncSites);
   
   // 为站点操作按钮添加事件委托
   document.addEventListener('click', (e) => {
@@ -35,8 +38,58 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 });
 
+function parseDomains(text) {
+  const raw = text
+    ? text.replace(/，/g, ',').split(/[,\n]/).map(d => d.trim()).filter(Boolean)
+    : [];
+  const valid = [];
+  const invalid = [];
+  for (const entry of raw) {
+    const normalized = normalizeHost(entry);
+    if (isValidDomainPattern(normalized)) {
+      if (!valid.includes(normalized)) valid.push(normalized);
+    } else {
+      if (!invalid.includes(entry)) invalid.push(entry);
+    }
+  }
+  return { valid, invalid };
+}
+
+async function refreshStorageStatus() {
+  const statusEl = document.getElementById('storage-status');
+  if (!statusEl) return;
+  try {
+    const status = await totpGetStorageStatus();
+    const parts = [];
+    parts.push(`本机站点 ${status.siteCount} 个`);
+    parts.push(status.migrated ? '本地已迁移' : '尚未迁移');
+    if (status.hasBackup) {
+      parts.push(`上次备份：${status.backupTime || '未知时间'}（${status.backupCount} 个站点）`);
+    } else {
+      parts.push('暂无备份');
+    }
+    if (status.syncSiteCount !== null && status.syncSiteCount > 0) {
+      parts.push(`同步存储里还有 ${status.syncSiteCount} 个旧站点（已保留，可手动清空）`);
+    }
+    statusEl.textContent = parts.join(' · ');
+  } catch (e) {
+    statusEl.textContent = '读取存储状态失败，请刷新重试（现有数据不会被覆盖）';
+  }
+}
+
 async function loadSites() {
-  const sites = await getSites();
+  let sites;
+  try {
+    sites = await getSites();
+  } catch (e) {
+    const container = document.getElementById('sites-container');
+    container.replaceChildren();
+    const failed = document.createElement('p');
+    failed.style.cssText = 'color: #b00020; text-align: center; padding: 20px;';
+    failed.textContent = '读取站点配置失败，请刷新重试（不会覆盖已有数据）';
+    container.appendChild(failed);
+    return;
+  }
   const container = document.getElementById('sites-container');
   
   if (Object.keys(sites).length === 0) {
@@ -45,6 +98,7 @@ async function loadSites() {
     empty.style.cssText = 'color: #666; text-align: center; padding: 20px;';
     empty.textContent = '暂无站点配置';
     container.appendChild(empty);
+    refreshStorageStatus();
     return;
   }
 
@@ -61,6 +115,7 @@ async function loadSites() {
   });
   
   updateDeleteButton();
+  refreshStorageStatus();
 }
 
 function createSiteItem(siteName, siteData, index) {
@@ -144,38 +199,36 @@ async function addSite(event) {
   }
   
   // 验证密钥格式
-  if (!/^[A-Z2-7]+$/.test(secret)) {
+  if (!isValidBase32Secret(secret)) {
     alert('密钥格式不正确，请使用Base32格式（A-Z, 2-7）');
     return;
   }
   
-  // 自动更正域名格式：支持多行、中文逗号、英文逗号分隔，去除重复
-  let domains = [];
-  if (domainsText) {
-    domains = [...new Set(domainsText
-      .replace(/，/g, ',')  // 中文逗号转英文逗号
-      .split(/[,\n]/)      // 按逗号或换行分割
-      .map(d => d.trim())  // 去除空格
-      .filter(d => d))]    // 过滤空值后去重
-    
-    // 更新输入框显示为标准格式
-    document.getElementById('site-domains').value = domains.join('\n');
+  const parsed = parseDomains(domainsText);
+  if (parsed.invalid.length > 0) {
+    alert('以下域名格式不正确，已忽略：\n' + parsed.invalid.join('\n'));
   }
+  const domains = parsed.valid;
   
-  const sites = await getSites();
-  sites[name] = {
-    secret: secret,
-    domains: domains,
-    createdAt: new Date().toISOString()
-  };
-  
-  await saveSites(sites);
+  try {
+    const sites = await getSites();
+    sites[name] = {
+      secret: secret,
+      domains: domains,
+      createdAt: new Date().toISOString()
+    };
+    await saveSites(sites);
+  } catch (e) {
+    alert('保存失败：无法安全读写本地存储，请刷新后重试');
+    return;
+  }
   
   // 清空表单
   document.getElementById('site-form').reset();
   
   // 重新加载列表
   await loadSites();
+  refreshStorageStatus();
   
   showMessage('站点添加成功！');
 }
@@ -237,7 +290,8 @@ async function editSite(siteName) {
   const fields = document.createElement('div');
   fields.style.flexGrow = '1';
   fields.appendChild(makeFormGroup('站点名称', `edit-name-${siteName}`, siteName, ''));
-  fields.appendChild(makeFormGroup('TOTP密钥', `edit-secret-${siteName}`, siteData.secret, ''));
+  // 不把已有密钥回填到输入框：留空表示保留原密钥
+  fields.appendChild(makeFormGroup('TOTP密钥', `edit-secret-${siteName}`, '', '留空表示不修改'));
   fields.appendChild(makeFormGroup('匹配域名', `edit-domains-${siteName}`, domains,
     '用逗号分隔，例如: github.com, www.github.com'));
 
@@ -330,6 +384,11 @@ async function handleImport(event) {
   if (!file) return;
 
   try {
+    if (file.size > 1024 * 1024) {
+      alert('导入文件过大（上限 1 MB），已拒绝');
+      event.target.value = '';
+      return;
+    }
     const text = await file.text();
     const data = JSON.parse(text);
 
@@ -350,10 +409,16 @@ async function handleImport(event) {
       return;
     }
 
+    const rawCount = (imported && typeof imported === 'object' && !Array.isArray(imported))
+      ? Object.keys(imported).length
+      : 0;
     imported = normalizeImportedSites(imported);
     if (Object.keys(imported).length === 0) {
       alert('导入文件中没有有效站点');
       return;
+    }
+    if (Object.keys(imported).length < rawCount) {
+      alert(`导入文件中有 ${rawCount - Object.keys(imported).length} 条无效站点（密钥或域名格式不合法），已跳过`);
     }
 
     const current = await getSites();
@@ -363,10 +428,28 @@ async function handleImport(event) {
       await saveSites(imported);
       showMessage('配置已覆盖导入（原配置已备份到扩展本地存储）');
     } else {
-      await saveSites(Object.assign({}, current, imported));
-      showMessage('配置已合并导入');
+      const conflicts = Object.keys(imported).filter(name => Object.prototype.hasOwnProperty.call(current, name));
+      if (conflicts.length > 0) {
+        const replaceConflicts = confirm(
+          `合并导入发现 ${conflicts.length} 个同名站点：\n${conflicts.join('、')}\n\n` +
+          '点“确定”= 用导入文件中的密钥覆盖这些同名站点（覆盖前自动备份当前配置）\n' +
+          '点“取消”= 保留现有站点，仅追加不重名的站点'
+        );
+        if (replaceConflicts) {
+          await totpBackupSites(current);
+          await saveSites(Object.assign({}, current, imported));
+          showMessage('配置已合并导入（同名站点已覆盖，原配置已备份）');
+        } else {
+          await saveSites(Object.assign({}, imported, current));
+          showMessage('配置已合并导入（同名站点保留原配置）');
+        }
+      } else {
+        await saveSites(Object.assign({}, current, imported));
+        showMessage('配置已合并导入');
+      }
     }
     await loadSites();
+    refreshStorageStatus();
   } catch (error) {
     alert('导入失败: ' + error.message);
   }
@@ -623,7 +706,7 @@ function parseGoogleAuthData(url) {
               accounts.push(account);
               console.log(`成功解析条目: ${account.name}`);
             } else {
-              console.warn(`条目信息不完整:`, account);
+              console.warn(`条目信息不完整，已跳过，序号=${accounts.length + 1}`);
             }
           }
           pos += length;
@@ -895,36 +978,87 @@ async function deleteSelected() {
   showMessage(`成功删除 ${siteNames.length} 个站点！`);
 }
 
+// 恢复上次导入/覆盖前自动保存的备份（备份保留，直到下次导入覆盖它）
+async function restoreBackup() {
+  let status;
+  try {
+    status = await totpGetStorageStatus();
+  } catch (e) {
+    alert('读取备份信息失败，请刷新后重试');
+    return;
+  }
+  if (!status.hasBackup) {
+    alert('没有可恢复的备份');
+    return;
+  }
+  const when = status.backupTime || '未知时间';
+  if (!confirm(`将用 ${when} 的备份（${status.backupCount} 个站点）替换当前配置。\n当前配置不会另行备份。确定恢复吗？`)) {
+    return;
+  }
+  try {
+    await totpRestoreBackup();
+  } catch (e) {
+    alert('恢复失败，请稍后重试');
+    return;
+  }
+  await loadSites();
+  refreshStorageStatus();
+  showMessage('已恢复备份');
+}
+
+// 显式清理共享的 chrome.storage.sync 旧数据；迁移本身从不自动删除
+async function clearSyncSites() {
+  const ok = confirm(
+    '此操作会删除浏览器同步存储（sync）里旧版本的 TOTP 密钥（不影响本机已迁移的数据）。\n' +
+    '请确认其它设备都已经升级到当前版本，否则那些设备升级后将读不到旧的同步密钥。\n\n' +
+    '确定要继续吗？'
+  );
+  if (!ok) return;
+  try {
+    await totpClearSyncSites();
+  } catch (e) {
+    alert('清空同步旧数据失败，请稍后重试');
+    return;
+  }
+  refreshStorageStatus();
+  showMessage('已清空同步存储里的旧密钥');
+}
+
 // 保存编辑
 async function saveEdit(originalName) {
   const newName = document.getElementById(`edit-name-${originalName}`).value.trim();
-  const secret = document.getElementById(`edit-secret-${originalName}`).value.trim().toUpperCase();
+  const secretInput = document.getElementById(`edit-secret-${originalName}`).value.trim().toUpperCase();
   const domainsText = document.getElementById(`edit-domains-${originalName}`).value.trim();
   
-  if (!newName || !secret) {
-    alert('请填写站点名称和密钥');
+  if (!newName) {
+    alert('请填写站点名称');
     return;
   }
+
+  const parsed = parseDomains(domainsText);
+  if (parsed.invalid.length > 0) {
+    alert('以下域名格式不正确，已忽略：\n' + parsed.invalid.join('\n'));
+  }
+  const domains = parsed.valid;
+  document.getElementById(`edit-domains-${originalName}`).value = domains.join(', ');
   
-  if (!/^[A-Z2-7]+$/.test(secret)) {
+  let sites;
+  try {
+    sites = await getSites();
+  } catch (e) {
+    alert('读取站点配置失败，请刷新后重试（不会覆盖已有数据）');
+    return;
+  }
+  const existing = sites[originalName];
+  const secret = secretInput || (existing && existing.secret) || '';
+  if (!secret) {
+    alert('请填写密钥（留空表示保留原密钥，但原站点不存在）');
+    return;
+  }
+  if (!isValidBase32Secret(secret)) {
     alert('密钥格式不正确，请使用Base32格式（A-Z, 2-7）');
     return;
   }
-  
-  // 自动更正域名格式：支持多行、中文逗号、英文逗号分隔，去除重复
-  let domains = [];
-  if (domainsText) {
-    domains = [...new Set(domainsText
-      .replace(/，/g, ',')  // 中文逗号转英文逗号
-      .split(/[,\n]/)      // 按逗号或换行分割
-      .map(d => d.trim())  // 去除空格
-      .filter(d => d))]    // 过滤空值后去重
-    
-    // 更新输入框显示为标准格式
-    document.getElementById(`edit-domains-${originalName}`).value = domains.join(', ');
-  }
-  
-  const sites = await getSites();
   
   // 如果名称改变了，删除原名称
   if (originalName !== newName) {
@@ -934,11 +1068,17 @@ async function saveEdit(originalName) {
   sites[newName] = {
     secret: secret,
     domains: domains,
-    createdAt: new Date().toISOString()
+    createdAt: (existing && existing.createdAt) || new Date().toISOString()
   };
   
-  await saveSites(sites);
+  try {
+    await saveSites(sites);
+  } catch (e) {
+    alert('保存失败：无法安全写入本地存储，请稍后重试');
+    return;
+  }
   await loadSites();
+  refreshStorageStatus();
   
   showMessage('站点修改成功！');
 }

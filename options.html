@@ -126,11 +126,17 @@
     
     <div style="margin-bottom: 24px; padding: 16px; border: 1px solid #ddd; border-radius: 8px; background: #f9f9f9;">
       <h2 style="margin: 0 0 16px 0;">数据管理</h2>
+      <p id="storage-status" class="help-text" style="margin-bottom: 12px;">正在读取存储状态...</p>
       <button class="btn-secondary" id="export-btn">导出配置（明文）</button>
       <button class="btn-secondary" id="export-encrypted-btn">导出配置（口令加密）</button>
       <button class="btn-secondary" id="import-btn">导入配置</button>
+      <button class="btn-secondary" id="restore-backup-btn">恢复上次备份</button>
       <button class="btn-secondary" id="import-qr-btn">导入二维码</button>
       <button class="btn-secondary" id="import-google-btn">导入Google验证器</button>
+      <button class="btn-danger" id="clear-sync-btn" style="margin-top: 12px;">清空同步里的旧密钥</button>
+      <div class="help-text" style="margin-top: 4px;">
+        迁移只会把旧版同步数据合并到本机，不会自动删除同步数据；确认所有设备都已升级后再手动清空。
+      </div>
       <input type="file" id="import-file" accept=".json" style="display: none;">
       <input type="file" id="import-qr-files" accept="image/*" multiple style="display: none;">
       <input type="file" id="import-google-qr" accept="image/*" multiple style="display: none;">
@@ -184,6 +190,7 @@
   
   <script src="jsQR.js"></script>
   <script src="totp.js"></script>
+  <script src="security.js"></script>
   <script src="storage.js"></script>
   <script src="crypto-export.js"></script>
   <script src="options.js"></script>
